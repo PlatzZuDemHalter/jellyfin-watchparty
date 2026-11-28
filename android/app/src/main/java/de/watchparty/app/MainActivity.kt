@@ -2,6 +2,7 @@ package de.watchparty.app
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.annotation.TargetApi
 import android.app.Activity
 import android.app.PendingIntent
 import android.app.PictureInPictureParams
@@ -24,6 +25,8 @@ import android.os.Bundle
 import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowInsets
+import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.webkit.CookieManager
@@ -73,10 +76,54 @@ class MainActivity : Activity() {
         } else {
             window.statusBarColor = Color.parseColor("#0B0B0F")
             window.navigationBarColor = Color.parseColor("#0B0B0F")
+            setupEdgeToEdge()
         }
         prefs = getSharedPreferences("watchparty", MODE_PRIVATE)
         val saved = prefs.getString(KEY_SERVER, null)
         if (saved.isNullOrBlank()) showSetup(null) else showWeb(saved)
+    }
+
+    /* ---------------- Ränder (Statusleiste, Navigationsleiste, Tastatur) ---------------- */
+
+    /**
+     * Ab Android 15 (targetSdk 35) zeichnet jede App unter Status- und Navigationsleiste
+     * („Edge-to-Edge“, auf Android 16/17 bzw. One UI 8/9 nicht mehr abschaltbar).
+     * Damit oben nichts unter der Statusleiste und unten nichts unter den Systemtasten liegt,
+     * bekommt der Inhalt genau so viel Innenabstand, wie die Leisten (und Kamera-Aussparung) belegen.
+     * Weil „adjustResize“ bei Edge-to-Edge nicht mehr greift, zählt unten auch die Tastatur mit.
+     * Die Leisten selbst bleiben im dunklen App-Hintergrund.
+     */
+    @TargetApi(Build.VERSION_CODES.R)
+    private fun setupEdgeToEdge() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return // ältere Androids: System kümmert sich selbst
+        window.setDecorFitsSystemWindows(false)
+        window.decorView.setBackgroundColor(Color.parseColor("#0B0B0F"))
+        // Kein halbtransparenter Grauschleier hinter den drei Systemtasten
+        window.isNavigationBarContrastEnforced = false
+        window.isStatusBarContrastEnforced = false
+        // Helle Symbole in Status- und Navigationsleiste (dunkler Hintergrund)
+        window.insetsController?.setSystemBarsAppearance(
+            0,
+            WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+        )
+        val content = findViewById<ViewGroup>(android.R.id.content)
+        content.setOnApplyWindowInsetsListener { v, insets ->
+            if (fullscreenView != null || inPip()) {
+                // Vollbild-Video und kleines Fenster: ganze Fläche nutzen
+                v.setPadding(0, 0, 0, 0)
+            } else {
+                val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+                val ime = insets.getInsets(WindowInsets.Type.ime())
+                v.setPadding(bars.left, bars.top, bars.right, maxOf(bars.bottom, ime.bottom))
+            }
+            // Nicht an die WebView weiterreichen, sonst rechnet sie die Ränder doppelt ein
+            WindowInsets.CONSUMED
+        }
+        content.requestApplyInsets()
+    }
+
+    private fun refreshInsets() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) findViewById<View>(android.R.id.content)?.requestApplyInsets()
     }
 
     /* ---------------- Einrichtung ---------------- */
@@ -174,6 +221,7 @@ class MainActivity : Activity() {
                     requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
                     hideSystemBars(true)
                 }
+                refreshInsets()
             }
 
             override fun onHideCustomView() { leaveFullscreen() }
@@ -219,10 +267,19 @@ class MainActivity : Activity() {
             requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             hideSystemBars(false)
         }
+        refreshInsets()
     }
 
     @Suppress("DEPRECATION")
     private fun hideSystemBars(on: Boolean) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val c = window.insetsController ?: return
+            if (on) {
+                c.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                c.hide(WindowInsets.Type.systemBars())
+            } else c.show(WindowInsets.Type.systemBars())
+            return
+        }
         window.decorView.systemUiVisibility = if (on) {
             View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
                 View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
@@ -327,6 +384,7 @@ class MainActivity : Activity() {
     override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         web?.evaluateJavascript("window.wpTv&&wpTv.pip&&wpTv.pip(${isInPictureInPictureMode})", null)
+        refreshInsets()
         if (isInPictureInPictureMode && pipReceiver == null) {
             val r = object : BroadcastReceiver() {
                 override fun onReceive(context: Context, intent: Intent) {
